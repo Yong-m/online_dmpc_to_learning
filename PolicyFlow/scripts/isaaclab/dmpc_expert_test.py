@@ -243,6 +243,8 @@ def main() -> None:
     completion_step = torch.full((E,), -1, dtype=torch.long, device=device)
     # hold-position reference for completed envs: [ref_pos, ref_vel=0, ref_acc=0]
     hold_ref      = torch.zeros(E, N * 9, device=device)
+    # per-env minimum pairwise distance over the whole episode (for Figure 3)
+    env_min_pair_dist = torch.full((E,), float("inf"), device=device)
 
     step_rows: list[dict] = []
     plan_wall_ms: list[float] = []
@@ -290,8 +292,11 @@ def main() -> None:
             pair_dist = torch.linalg.norm(pair_diff, dim=-1)
             eye = torch.eye(N, dtype=torch.bool, device=device)
             pair_dist = pair_dist.masked_fill(eye, float("inf"))
-            just_collided = (pair_dist.amin(dim=(1, 2)) < args_cli.rmin_collision_check) & active
+            step_min_dist = pair_dist.amin(dim=(1, 2))  # (E,)
+            env_min_pair_dist = torch.minimum(env_min_pair_dist, step_min_dist)
+            just_collided = (step_min_dist < args_cli.rmin_collision_check) & active
         else:
+            step_min_dist = torch.full((E,), float("inf"), device=device)
             just_collided = torch.zeros(E, dtype=torch.bool, device=device)
         just_obs_collided = _static_obstacle_collision_mask(env, pos_w) & active
         z = pos_w[..., 2]
@@ -337,6 +342,7 @@ def main() -> None:
             )
 
         qp_stats = expert.get_qp_timing_stats() if hasattr(expert, "get_qp_timing_stats") else {}
+        active_min_dist = step_min_dist[active]
         step_rows.append({
             "step": step,
             "sim_time_s": float((step + 1) * env.step_dt),
@@ -345,6 +351,8 @@ def main() -> None:
             "active_envs": int(active.sum().item()),
             "completed_envs": int(completed.sum().item()),
             "succeeded_so_far": int(succeeded.sum().item()),
+            "min_pair_dist_mean": float(active_min_dist[active_min_dist < float("inf")].mean().item()) if (active_min_dist < float("inf")).any() else float("nan"),
+            "min_pair_dist_min": float(active_min_dist[active_min_dist < float("inf")].min().item()) if (active_min_dist < float("inf")).any() else float("nan"),
             "expert_qp_avg_ms": float(qp_stats.get("avg_s", 0.0) * 1e3),
             "expert_qp_max_ms": float(qp_stats.get("max_s", 0.0) * 1e3),
         })
@@ -362,20 +370,28 @@ def main() -> None:
     for env_id in range(E):
         c_step = int(completion_step[env_id].item())
         s_step = int(success_step[env_id].item())
+        succ  = bool(succeeded[env_id].item())
+        coll  = bool(collided[env_id].item())
+        o_col = bool(obs_collided[env_id].item())
+        oob   = bool(oob_flag[env_id].item())
+        mpd = float(env_min_pair_dist[env_id].item())
         env_rows.append({
             "env_id": env_id,
-            "success": int(succeeded[env_id].item()),
-            "drone_collision": int(collided[env_id].item()),
-            "obstacle_collision": int(obs_collided[env_id].item()),
-            "oob": int(oob_flag[env_id].item()),
+            "success": int(succ),
+            "clean_success": int(succ and not coll and not o_col and not oob),
+            "drone_collision": int(coll),
+            "obstacle_collision": int(o_col),
+            "oob": int(oob),
             "completion_step": c_step,
             "completion_time_s": float(c_step * env.step_dt) if c_step >= 0 else float("nan"),
             "success_step": s_step,
             "success_time_s": float(s_step * env.step_dt) if s_step >= 0 else float("nan"),
+            "min_pair_dist": mpd if mpd < float("inf") else float("nan"),
             "return": float(returns[env_id].item()),
         })
 
     runtime_s = time.perf_counter() - t_run0
+    n_clean = int((succeeded & ~collided & ~obs_collided & ~oob_flag).sum().item())
     qp_stats = expert.get_qp_timing_stats() if hasattr(expert, "get_qp_timing_stats") else {
         "avg_s": 0.0, "max_s": 0.0, "total_s": 0.0, "count": 0.0,
     }
@@ -390,6 +406,7 @@ def main() -> None:
         "seed": args_cli.seed,
         "max_ep_steps": max_ep_steps,
         "success_rate": float(succeeded.sum().item()) / E,
+        "clean_success_rate": float(n_clean / E),
         "drone_collision_rate": float(collided.sum().item()) / E,
         "obstacle_collision_rate": float(obs_collided.sum().item()) / E,
         "oob_rate": float(oob_flag.sum().item()) / E,
@@ -413,7 +430,7 @@ def main() -> None:
 
     print(
         "[dmpc_expert_test] done "
-        f"envs={E} success={metrics['success_rate']:.3f} "
+        f"envs={E} success={metrics['success_rate']:.3f} clean={metrics['clean_success_rate']:.3f} "
         f"collision={metrics['drone_collision_rate']:.3f} "
         f"oob={metrics['oob_rate']:.3f} "
         f"mean_plan_ms={metrics['plan_wall_ms_mean']:.2f} "
