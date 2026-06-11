@@ -98,7 +98,7 @@ class MultiDroneDmpcEnvCfg(DirectRLEnvCfg):
     reset_sampling_attempts: int = 64
     
     # Static obstacles
-    enable_static_obstacles: bool = True
+    enable_static_obstacles: bool = False
     randomize_static_obstacles: bool = False
     show_static_obstacle_ellipsoid_vis: bool = False
     num_static_obstacles: int = 2
