@@ -14,7 +14,7 @@ data = {
     "PPO-DMPC (ours)":np.array([ 10.68,     10.84,    13.60]),
 }
 
-colors  = ["#e15759", "#f28e2b", "#4e79a7", "#59a14f"]
+colors  = ["#4878CF", "#6ACC65", "#D65F5F", "#B47CC7"]
 markers = ["s",       "^",       "o",       "D"      ]
 zorders = [3,          3,         3,          4       ]
 

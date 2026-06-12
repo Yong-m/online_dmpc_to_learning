@@ -244,7 +244,8 @@ def main() -> None:
     # hold-position reference for completed envs: [ref_pos, ref_vel=0, ref_acc=0]
     hold_ref      = torch.zeros(E, N * 9, device=device)
     # per-env minimum pairwise distance over the whole episode (for Figure 3)
-    env_min_pair_dist = torch.full((E,), float("inf"), device=device)
+    env_min_pair_dist  = torch.full((E,), float("inf"), device=device)
+    env_final_goal_dist = torch.full((E,), float("nan"), device=device)
 
     step_rows: list[dict] = []
     plan_wall_ms: list[float] = []
@@ -284,7 +285,13 @@ def main() -> None:
         returns += reward * active.float()
 
         st = env.get_world_states()
-        pos_w = st["pos_w"]
+        pos_w   = st["pos_w"]
+        goal_w  = st.get("goal_w", None)  # (E, N, 3) or None
+        if goal_w is not None:
+            goal_dist = torch.linalg.norm(pos_w - goal_w, dim=-1)  # (E, N)
+            env_final_goal_dist = goal_dist.max(dim=-1).values.clone()
+        else:
+            goal_dist = None
 
         # event detection — gated by active mask so completed envs can't trigger again
         if N > 1:
@@ -352,7 +359,9 @@ def main() -> None:
             "completed_envs": int(completed.sum().item()),
             "succeeded_so_far": int(succeeded.sum().item()),
             "min_pair_dist_mean": float(active_min_dist[active_min_dist < float("inf")].mean().item()) if (active_min_dist < float("inf")).any() else float("nan"),
-            "min_pair_dist_min": float(active_min_dist[active_min_dist < float("inf")].min().item()) if (active_min_dist < float("inf")).any() else float("nan"),
+            "min_pair_dist_min":  float(active_min_dist[active_min_dist < float("inf")].min().item())  if (active_min_dist < float("inf")).any() else float("nan"),
+            "goal_dist_mean":     float(goal_dist[active].mean().item()) if goal_dist is not None else float("nan"),
+            "goal_dist_max":      float(goal_dist[active].max().item())  if goal_dist is not None else float("nan"),
             "expert_qp_avg_ms": float(qp_stats.get("avg_s", 0.0) * 1e3),
             "expert_qp_max_ms": float(qp_stats.get("max_s", 0.0) * 1e3),
         })
@@ -386,8 +395,9 @@ def main() -> None:
             "completion_time_s": float(c_step * env.step_dt) if c_step >= 0 else float("nan"),
             "success_step": s_step,
             "success_time_s": float(s_step * env.step_dt) if s_step >= 0 else float("nan"),
-            "min_pair_dist": mpd if mpd < float("inf") else float("nan"),
-            "return": float(returns[env_id].item()),
+            "min_pair_dist":     mpd if mpd < float("inf") else float("nan"),
+            "goal_dist_final":   float(env_final_goal_dist[env_id].item()),
+            "return":            float(returns[env_id].item()),
         })
 
     runtime_s = time.perf_counter() - t_run0
